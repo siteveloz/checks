@@ -41,7 +41,7 @@ export function checkMarkdown(text, file) {
       if (reason) add(node, 'markdown-url-unsafe', `${node.type} URL ${JSON.stringify(String(node.url).slice(0, 80))}: ${reason}`)
     }
   })
-  return problems
+  return problems.filter((p, i) => problems.findIndex((q) => q.page === p.page && q.message === p.message) === i)
 }
 
 export function checkMarkdownFiles(contentDir, cwd) {
