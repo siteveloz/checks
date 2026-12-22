@@ -4,11 +4,12 @@
 // allowed because they are inert; code blocks and inline code are not parsed as HTML.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { judge } from './urls.mjs'
 
-const parser = unified().use(remarkParse)
+const parser = unified().use(remarkParse).use(remarkGfm)
 
 function* markdownFiles(dir) {
   for (const name of readdirSync(dir)) {

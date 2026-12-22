@@ -1,6 +1,6 @@
 {
   "name": "@siteveloz/checks",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Build-time quality and security checks for SiteVeloz static sites.",
   "type": "module",
   "license": "MIT",
@@ -19,6 +19,8 @@
     "test": "node --test test/"
   },
   "dependencies": {
+    "parse5": "8.1.1",
+    "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",
     "unified": "11.0.5"
   }

@@ -146,6 +146,25 @@ test('inert lookalikes are not rejected', () => {
   }
 })
 
+test('nested documents and CSS: iframe srcdoc and style url() are scanned', () => {
+  const hostile = [
+    '<iframe srcdoc="<a href=\'javascript:alert(1)\'>x</a>"></iframe>',
+    '<iframe srcdoc="<script>alert(1)</script><img src=x onerror=alert(1)>"></iframe>',
+    '<div style="background:url(javascript:alert(1))">x</div>',
+    '<div style="background:url(&quot;javascript:alert(1)&quot;)">x</div>',
+    '<div style="background:url(\\6a avascript:alert(1))">x</div>',
+    '<div style="@import \'data:text/css,x\'">x</div>',
+    '<template><a href="javascript:alert(1)">x</a></template>',
+  ]
+  for (const html of hostile) {
+    const result = urlProblems(html)
+    assert.equal(result.status, 1, `should fail: ${html}`)
+    assert.match(result.stderr, /\[(url-unsafe|inline-handler)\]/)
+  }
+  const ok = ['<div style="background:url(/a.png);color:red">x</div>', '<iframe src="https://www.youtube.com/embed/x" title="v"></iframe>', '<a href="/?a=&amp;#106;avascript:">x</a>']
+  for (const html of ok) assert.equal(urlProblems(html).status, 0, `should pass: ${html}`)
+})
+
 const withPost = (body) => run(site({ 'dist/index.html': page(), 'src/content/posts/a.md': `---\ntitle: T\n---\n\n${body}\n` }))
 
 test('markdown: raw HTML and unsafe links fail with file and line', () => {
@@ -164,6 +183,13 @@ test('markdown: raw HTML and unsafe links fail with file and line', () => {
     assert.equal(result.status, 1, `should fail: ${body}`)
     assert.match(result.stderr, pattern, body)
   }
+})
+
+test('markdown: GFM autolinks and tables are parsed like Astro does', () => {
+  const result = withPost('| a |\n|---|\n| <script>x</script> |\n\nwww.example.com and https://example.com/ok')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /raw HTML/)
+  assert.equal(withPost('| a | b |\n|---|---|\n| 1 | https://example.com |\n\n~~old~~ www.example.com').status, 0)
 })
 
 test('markdown: normal content, code and comments pass', () => {

@@ -1,25 +1,14 @@
-// Scans every URL-carrying attribute of the built HTML (href, src, srcset, action, ...) and reports schemes that
-// Regex-based, without an HTML parser (the package has no dependencies): it covers the markup Astro emits and the
-// hostile forms in test/check.test.mjs, not every way a browser can recover from malformed HTML.
-// can run code or leak the page, such as `javascript:`, `vbscript:` or `data:text/html`. The value is normalized
-// the way a browser does it first (entities decoded, tabs and newlines removed, leading control characters and
-// spaces trimmed), so `java&#x09;script:` and ` JavaScript:` are caught as well.
-
-const namedEntities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", colon: ':', tab: '\t', newline: '\n', sol: '/', lpar: '(', rpar: ')', semi: ';', comma: ',', period: '.', num: '#' }
-
-export function decodeEntities(value) {
-  return value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z][a-z0-9]*));?/gi, (whole, hex, dec, name) => {
-    if (hex || dec) {
-      const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
-      return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : ''
-    }
-    return namedEntities[name.toLowerCase()] ?? whole
-  })
-}
+// Scans every URL-carrying attribute of the built HTML (href, src, srcset, action, ...) and reports schemes that can
+// run code or leak the page, such as `javascript:`, `vbscript:` or `data:text/html`. The page is parsed with parse5
+// (the HTML5 algorithm browsers use), so entities, quoting and malformed markup are resolved the way a browser does.
+// Nested documents (`<iframe srcdoc>`) are parsed and scanned too, and `style` attributes are checked for `url()`.
+// Each value is then normalized as a browser does (tabs and newlines removed, leading control characters and spaces
+// trimmed), so `java&#x09;script:` and ` JavaScript:` are caught as well.
+import { parse } from 'parse5'
 
 export function normalizeUrl(raw) {
   // eslint-disable-next-line no-control-regex
-  return decodeEntities(raw).replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+|[\u0000- ]+$/g, '')
+  return raw.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+|[\u0000- ]+$/g, '')
 }
 
 const web = ['http', 'https']
@@ -86,21 +75,28 @@ export function srcsetUrls(value) {
   return urls
 }
 
-// Tags and attributes, honouring quotes so a ">" inside a value does not end the tag early.
-const tagPattern = /<([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
-const attrPattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
+// CSS url(...) and @import targets in a style attribute. CSS escapes (`\6a avascript:`) are decoded first.
+function cssUrls(value) {
+  const css = value.replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff))).replace(/\\(.)/g, '$1')
+  const urls = []
+  for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi)) urls.push(m[1] ?? m[2] ?? m[3])
+  for (const m of css.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) urls.push(m[1] ?? m[2])
+  return urls
+}
 
-export function checkUrls(html) {
+function* elements(node) {
+  for (const child of node.childNodes ?? []) {
+    if (child.tagName) yield child
+    yield* elements(child)
+  }
+  if (node.content) yield* elements(node.content)
+}
+
+export function checkUrls(html, depth = 0) {
   const problems = []
-  // Script and style bodies are code, not markup; keep their tags so `<script src>` is still checked.
-  const markup = html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/(<script\b[^>]*>)[\s\S]*?(<\/script\s*>)/gi, '$1$2')
-    .replace(/(<style\b[^>]*>)[\s\S]*?(<\/style\s*>)/gi, '$1$2')
-
-  for (const [, rawTag, attrs] of markup.matchAll(tagPattern)) {
-    const tag = rawTag.toLowerCase()
-    const list = [...attrs.matchAll(attrPattern)].map(([, name, dq, sq, bare]) => [name.toLowerCase(), dq ?? sq ?? bare ?? ''])
+  for (const element of elements(parse(html))) {
+    const tag = element.tagName
+    const list = element.attrs.map(({ name, value }) => [name.toLowerCase(), value])
     const add = (attribute, value, reason) => problems.push({ rule: 'url-unsafe', message: `<${tag} ${attribute}> ${JSON.stringify(value.slice(0, 80))}: ${reason}` })
 
     for (const [name, value] of list) {
@@ -114,6 +110,14 @@ export function checkUrls(html) {
           const reason = judge(name, tag, url)
           if (reason) add(name, url, reason)
         }
+      } else if (name === 'style') {
+        for (const url of cssUrls(value)) {
+          const reason = judge('src', 'style', url)
+          if (reason) add('style', url, reason)
+        }
+      } else if (name === 'srcdoc' && tag === 'iframe') {
+        if (depth >= 3) add('srcdoc', value, 'nested too deeply')
+        else problems.push(...checkUrls(value, depth + 1).map((p) => ({ ...p, message: `inside <iframe srcdoc>: ${p.message}` })))
       } else if (name in rules && (!rules[name].only || rules[name].only === tag)) {
         const reason = judge(name, tag, value)
         if (reason) add(name, value, reason)
@@ -122,9 +126,9 @@ export function checkUrls(html) {
       }
     }
 
-    if (tag === 'meta' && list.some(([name, value]) => name === 'http-equiv' && decodeEntities(value).trim().toLowerCase() === 'refresh')) {
+    if (tag === 'meta' && list.some(([name, value]) => name === 'http-equiv' && value.trim().toLowerCase() === 'refresh')) {
       // "<seconds>; url=<target>" (the `url=` and the quotes are optional).
-      const content = decodeEntities(list.find(([name]) => name === 'content')?.[1] ?? '')
+      const content = list.find(([name]) => name === 'content')?.[1] ?? ''
       const target = content.replace(/^[\s\u0000-\u0020]*[\d.]*[\s\u0000-\u0020]*[;,]?[\s\u0000-\u0020]*/, '').replace(/^url[\s\u0000-\u0020]*=[\s\u0000-\u0020]*/i, '').replace(/^["']|["']$/g, '')
       const reason = target && judge('href', 'a', target)
       if (reason) add('refresh', target, reason)
