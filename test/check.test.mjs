@@ -114,3 +114,34 @@ test('normal URLs pass, including data images and srcset with commas', () => {
     assert.equal(result.status, 0, `should pass: ${html}\n${result.stderr}`)
   }
 })
+
+test('bypasses found in review: unquoted meta refresh, object data, ping, imagesrcset', () => {
+  const hostile = [
+    '<meta http-equiv=refresh content=0;url=javascript:alert(1)>',
+    '<meta content="0; javascript:alert(1)" http-equiv="Refresh">',
+    '<meta http-equiv="refresh" content="0;URL=\'javascript:alert(1)\'">',
+    '<object data="javascript:alert(1)"></object>',
+    '<a href="/" ping="https://ok.example/ javascript:alert(1)">x</a>',
+    '<img src="/a.png" imagesrcset="javascript:alert(1) 1x" alt="" width="1" height="1">',
+    '<link rel="preload" as="image" href="/a.png" imagesrcset="/a.png 1x, javascript:x 2x">',
+    '<a/href=javascript:alert(1)>x</a>',
+    '<body background="javascript:alert(1)">',
+  ]
+  for (const html of hostile) {
+    const result = urlProblems(html)
+    assert.equal(result.status, 1, `should fail: ${html}`)
+  }
+})
+
+test('inert lookalikes are not rejected', () => {
+  const ok = [
+    '<div once="1" only="2" data-url="javascript:void(0)">x</div>',
+    '<object data="/file.pdf"></object><a href="/" ping="https://ok.example/">x</a>',
+    '<meta http-equiv="refresh" content="5; url=/">',
+    '<meta http-equiv=refresh content=0>',
+  ]
+  for (const html of ok) {
+    const result = urlProblems(html)
+    assert.equal(result.status, 0, `should pass: ${html}\n${result.stderr}`)
+  }
+})

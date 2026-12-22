@@ -1,4 +1,6 @@
 // Scans every URL-carrying attribute of the built HTML (href, src, srcset, action, ...) and reports schemes that
+// Regex-based, without an HTML parser (the package has no dependencies): it covers the markup Astro emits and the
+// hostile forms in test/check.test.mjs, not every way a browser can recover from malformed HTML.
 // can run code or leak the page, such as `javascript:`, `vbscript:` or `data:text/html`. The value is normalized
 // the way a browser does it first (entities decoded, tabs and newlines removed, leading control characters and
 // spaces trimmed), so `java&#x09;script:` and ` JavaScript:` are caught as well.
@@ -32,10 +34,20 @@ const rules = {
   poster: { schemes: web, data: true },
   cite: { schemes: web, data: false },
   'xlink:href': { schemes: web, data: false },
+  imagesrcset: { schemes: web, data: true },
+  background: { schemes: web, data: false },
+  longdesc: { schemes: web, data: false },
+  manifest: { schemes: web, data: false },
+  ping: { schemes: web, data: false },
+  // <object data>; the bare name `data` is only a URL on this tag (data-* attributes never are).
+  data: { schemes: web, data: false, only: 'object' },
 }
 
+// Standard event handler attributes. A fixed list avoids rejecting inert attributes that merely start with "on".
+const handlers = new Set(('abort afterprint animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforeprint beforetoggle beforeunload blur cancel canplay canplaythrough change click close command contextlost contextmenu contextrestored copy cuechange cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus focusin focusout formdata gotpointercapture hashchange input invalid keydown keypress keyup languagechange load loadeddata loadedmetadata loadstart lostpointercapture message messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup offline online pagehide pagereveal pageshow pageswap paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerrawupdate pointerup popstate progress ratechange rejectionhandled reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled storage submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart unhandledrejection unload volumechange waiting wheel').split(' ').map((name) => `on${name}`))
+
 function judge(attribute, tag, value) {
-  const rule = rules[attribute]
+  const rule = rules[attribute] ?? rules.href
   const url = normalizeUrl(value)
   if (url === '') return null
   // eslint-disable-next-line no-control-regex
@@ -76,7 +88,7 @@ export function srcsetUrls(value) {
 
 // Tags and attributes, honouring quotes so a ">" inside a value does not end the tag early.
 const tagPattern = /<([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
-const attrPattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+const attrPattern = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
 
 export function checkUrls(html) {
   const problems = []
@@ -88,26 +100,34 @@ export function checkUrls(html) {
 
   for (const [, rawTag, attrs] of markup.matchAll(tagPattern)) {
     const tag = rawTag.toLowerCase()
-    for (const [, rawName, dq, sq, bare] of attrs.matchAll(attrPattern)) {
-      const name = rawName.toLowerCase()
-      const value = dq ?? sq ?? bare ?? ''
-      if (name === 'srcset') {
+    const list = [...attrs.matchAll(attrPattern)].map(([, name, dq, sq, bare]) => [name.toLowerCase(), dq ?? sq ?? bare ?? ''])
+    const add = (attribute, value, reason) => problems.push({ rule: 'url-unsafe', message: `<${tag} ${attribute}> ${JSON.stringify(value.slice(0, 80))}: ${reason}` })
+
+    for (const [name, value] of list) {
+      if (name === 'srcset' || name === 'imagesrcset') {
         for (const url of srcsetUrls(value)) {
-          const reason = judge('srcset', tag, url)
-          if (reason) problems.push({ rule: 'url-unsafe', message: `<${tag} srcset> ${JSON.stringify(url.slice(0, 80))}: ${reason}` })
+          const reason = judge(name, tag, url)
+          if (reason) add(name, url, reason)
         }
-      } else if (name in rules) {
+      } else if (name === 'ping') {
+        for (const url of value.split(/\s+/).filter(Boolean)) {
+          const reason = judge(name, tag, url)
+          if (reason) add(name, url, reason)
+        }
+      } else if (name in rules && (!rules[name].only || rules[name].only === tag)) {
         const reason = judge(name, tag, value)
-        if (reason) problems.push({ rule: 'url-unsafe', message: `<${tag} ${name}> ${JSON.stringify(value.slice(0, 80))}: ${reason}` })
-      } else if (name.startsWith('on')) {
+        if (reason) add(name, value, reason)
+      } else if (handlers.has(name)) {
         problems.push({ rule: 'inline-handler', message: `<${tag} ${name}>: inline event handlers are not allowed` })
       }
     }
-    if (tag === 'meta') {
-      const refresh = attrs.match(/http-equiv\s*=\s*["']?refresh/i) && attrs.match(/content\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
-      const target = refresh && (refresh[1] ?? refresh[2]).match(/url\s*=\s*(.+)$/i)?.[1]
-      const reason = target && judge('href', 'a', target.replace(/^['"\s]+|['"\s]+$/g, ''))
-      if (reason) problems.push({ rule: 'url-unsafe', message: `<meta refresh> ${JSON.stringify(target.slice(0, 80))}: ${reason}` })
+
+    if (tag === 'meta' && list.some(([name, value]) => name === 'http-equiv' && decodeEntities(value).trim().toLowerCase() === 'refresh')) {
+      // "<seconds>; url=<target>" (the `url=` and the quotes are optional).
+      const content = decodeEntities(list.find(([name]) => name === 'content')?.[1] ?? '')
+      const target = content.replace(/^[\s\u0000-\u0020]*[\d.]*[\s\u0000-\u0020]*[;,]?[\s\u0000-\u0020]*/, '').replace(/^url[\s\u0000-\u0020]*=[\s\u0000-\u0020]*/i, '').replace(/^["']|["']$/g, '')
+      const reason = target && judge('href', 'a', target)
+      if (reason) add('refresh', target, reason)
     }
   }
   return problems
