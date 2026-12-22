@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { checkOutput } from '../src/check-output.mjs'
+import { checkMarkdownFiles } from '../src/markdown.mjs'
 import { loadConfig } from '../src/config.mjs'
 
 const args = Object.fromEntries(
@@ -49,7 +50,10 @@ if (!configErrors.some((error) => error.rule === 'site-missing')) {
 }
 
 let result = { pages: 0, problems: configErrors }
-if (!configErrors.length) result = checkOutput({ root, siteUrl, config })
+if (!configErrors.length) {
+  result = checkOutput({ root, siteUrl, config })
+  result.problems.push(...checkMarkdownFiles(resolve('src/content'), process.cwd()).problems)
+}
 
 report(result.problems, result.pages)
 if (result.problems.length) {

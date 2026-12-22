@@ -145,3 +145,29 @@ test('inert lookalikes are not rejected', () => {
     assert.equal(result.status, 0, `should pass: ${html}\n${result.stderr}`)
   }
 })
+
+const withPost = (body) => run(site({ 'dist/index.html': page(), 'src/content/posts/a.md': `---\ntitle: T\n---\n\n${body}\n` }))
+
+test('markdown: raw HTML and unsafe links fail with file and line', () => {
+  const hostile = [
+    ['<script>alert(1)</script>', /a\.md:5: raw HTML \(<script>\)/],
+    ['text <img src=x onerror=alert(1)> more', /raw HTML \(<img>\)/],
+    ['<iframe src="https://evil.example/"></iframe>', /raw HTML \(<iframe>\)/],
+    ['<form action="https://evil.example"></form>', /raw HTML \(<form>\)/],
+    ['[x](javascript:alert(1))', /link URL "javascript:alert\(1\)"/],
+    ['[x](java&#x09;script:alert(1))', /markdown-url-unsafe/],
+    ['![x](data:text/html,hi)', /image URL/],
+    ['[x]: //evil.example/y\n\n[x]', /definition URL/],
+  ]
+  for (const [body, pattern] of hostile) {
+    const result = withPost(body)
+    assert.equal(result.status, 1, `should fail: ${body}`)
+    assert.match(result.stderr, pattern, body)
+  }
+})
+
+test('markdown: normal content, code and comments pass', () => {
+  const body = ['## Heading', '', 'A [link](/a/), an [https link](https://example.org), <https://example.org/auto>.', '', '<!-- note for editors -->', '', '```html', '<script>alert(1)</script>', '```', '', 'Inline `<b>code</b>` too.', '', '![ok](/a.png)'].join('\n')
+  const result = withPost(body)
+  assert.equal(result.status, 0, result.stderr)
+})
