@@ -1,6 +1,6 @@
 {
   "name": "@siteveloz/checks",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Build-time quality and security checks for SiteVeloz static sites.",
   "type": "module",
   "license": "MIT",
@@ -17,5 +17,9 @@
   },
   "scripts": {
     "test": "node --test test/"
+  },
+  "exports": {
+    "./remark": "./src/remark-no-raw-html.mjs",
+    "./package.json": "./package.json"
   }
 }
