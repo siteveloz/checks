@@ -115,6 +115,15 @@ test('normal URLs pass, including data images and srcset with commas', () => {
   }
 })
 
+test('empty alt passes in every serialization, a missing alt fails', () => {
+  for (const img of ['<img src="/a.png" alt="" width="1" height="1">', '<img src="/a.png" alt width=1 height=1>', '<img src="/a.png" alt width="1" height="1" class="x">']) {
+    const result = urlProblems(`<a href="/">x</a>${img}`)
+    assert.equal(result.status, 0, `should pass: ${img}\n${result.stderr}`)
+  }
+  assert.notEqual(urlProblems('<img src="/a.png" width="1" height="1">').status, 0)
+  assert.notEqual(urlProblems('<img src="/a.png" data-alt="x" width="1" height="1">').status, 0)
+})
+
 test('bypasses found in review: unquoted meta refresh, object data, ping, imagesrcset', () => {
   const hostile = [
     '<meta http-equiv=refresh content=0;url=javascript:alert(1)>',

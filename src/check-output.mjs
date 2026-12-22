@@ -87,8 +87,8 @@ export function checkOutput({ root, siteUrl, config }) {
     for (const problem of checkUrls(html)) fail(problem.rule, problem.message)
 
     for (const img of html.match(/<img\b[^>]*>/g) ?? []) {
-      if (!/\salt="/.test(img)) fail('img-alt', `image without alt: ${img.slice(0, 80)}`)
-      if (!/\swidth="/.test(img) || !/\sheight="/.test(img)) fail('img-size', `image without width/height: ${img.slice(0, 80)}`)
+      if (!/\salt(?=[\s=>/])/.test(img)) fail('img-alt', `image without alt: ${img.slice(0, 80)}`)
+      if (!/\swidth=/.test(img) || !/\sheight=/.test(img)) fail('img-size', `image without width/height: ${img.slice(0, 80)}`)
     }
   }
 
