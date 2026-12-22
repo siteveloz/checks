@@ -3,6 +3,7 @@
 // Every problem is { page, rule, message } so a person or an agent can fix it without reading this file.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { checkUrls } from './urls.mjs'
 
 function* walk(dir) {
   for (const name of readdirSync(dir)) {
@@ -82,6 +83,8 @@ export function checkOutput({ root, siteUrl, config }) {
         if (/^https?:$/.test(target.protocol) && !resolves(target.pathname)) fail('link-broken', `broken internal link: ${href}`)
       }
     }
+
+    for (const problem of checkUrls(html)) fail(problem.rule, problem.message)
 
     for (const img of html.match(/<img\b[^>]*>/g) ?? []) {
       if (!/\salt="/.test(img)) fail('img-alt', `image without alt: ${img.slice(0, 80)}`)

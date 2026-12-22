@@ -70,3 +70,47 @@ test('repeated titles are reported', () => {
   assert.equal(result.status, 1)
   assert.match(result.stderr, /\[title-duplicate\]/)
 })
+
+const urlProblems = (extra) => run(site({ 'dist/index.html': page({ extra }) }))
+
+test('dangerous URL schemes fail, however they are written', () => {
+  const hostile = [
+    '<a href="javascript:alert(1)">x</a>',
+    '<a href=" JavaScript:alert(1)">x</a>',
+    '<a href="java&#x09;script:alert(1)">x</a>',
+    '<a href="java&#115;cript:alert(1)">x</a>',
+    '<a href="&#106;avascript&colon;alert(1)">x</a>',
+    '<a href="jav\tascript:alert(1)">x</a>',
+    '<a href="data:text/html;base64,PHNjcmlwdD4=">x</a>',
+    '<a href="vbscript:msgbox(1)">x</a>',
+    '<a href="//evil.example/x">x</a>',
+    '<a href=javascript:alert(1)>x</a>',
+    "<a href='javascript:alert(1)'>x</a>",
+    '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="" width="1" height="1">',
+    '<img src="/a.png" srcset="/a.png 1x, javascript:alert(1) 2x" alt="" width="1" height="1">',
+    '<form action="javascript:alert(1)"></form>',
+    '<iframe src="javascript:alert(1)"></iframe>',
+    '<meta http-equiv="refresh" content="0;url=javascript:alert(1)">',
+    '<a href="/ok/" onclick="alert(1)">x</a>',
+  ]
+  for (const html of hostile) {
+    const result = urlProblems(html)
+    assert.equal(result.status, 1, `should fail: ${html}`)
+    assert.match(result.stderr, /\[(url-unsafe|inline-handler)\]/, html)
+  }
+})
+
+test('normal URLs pass, including data images and srcset with commas', () => {
+  const ok = [
+    '<a href="/">x</a><a href="#top">x</a><a href="https://example.org/a?b=1&amp;c=2">x</a>',
+    '<a href="mailto:hi@example.com">x</a><a href="tel:+5511999999999">x</a>',
+    '<img src="/a.png" srcset="/a.png 1x, /b.png 2x" alt="" width="1" height="1">',
+    '<img src="data:image/png;base64,iVBORw0KGgo=" srcset="data:image/png;base64,iVBORw0KGgo= 1x, /b.png 2x" alt="" width="1" height="1">',
+    '<script>var s = "javascript:void(0)"</script><style>a{background:url(javascript:x)}</style>',
+    '<!-- <a href="javascript:alert(1)"> -->',
+  ]
+  for (const html of ok) {
+    const result = urlProblems(html)
+    assert.equal(result.status, 0, `should pass: ${html}\n${result.stderr}`)
+  }
+})
