@@ -105,7 +105,8 @@ export function checkOutput({ root, siteUrl, config }) {
       if (tag === 'link' && rel.some((value) => ['stylesheet', 'preload', 'modulepreload'].includes(value)) && attr(node, 'href')) return [['href', attr(node, 'href')]]
       if (['img', 'source'].includes(tag)) return [['src', attr(node, 'src')], ['srcset', attr(node, 'srcset')]]
       if (tag === 'iframe' && attr(node, 'src')) return [['src', attr(node, 'src')]]
-      if (['video', 'audio'].includes(tag) && attr(node, 'src')) return [['src', attr(node, 'src')]]
+      if (tag === 'video') return [['src', attr(node, 'src')], ['poster', attr(node, 'poster')]]
+      if (tag === 'audio' && attr(node, 'src')) return [['src', attr(node, 'src')]]
       return []
     }
     for (const node of nodes) for (const [attribute, value] of resourceAttrs(node).filter(([, value]) => value !== undefined)) {

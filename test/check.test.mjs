@@ -276,3 +276,8 @@ test('new config options reject invalid values', () => {
     assert.match(result.stderr, /\[config-invalid\]/)
   }
 })
+
+test('a video poster from an unapproved host fails third-party-host', () => {
+  const html = page({ extra: '<video poster="https://cdn.example.com/p.jpg" src="/v.mp4"></video>' })
+  assert.match(ruleResult(html, {}).stderr, /\[third-party-host\]/)
+})
