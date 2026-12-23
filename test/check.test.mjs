@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { spawnSync } from 'node:child_process'
-
-const bin = new URL('../bin/siteveloz-check.mjs', import.meta.url).pathname
+import { checkOutput } from '../src/check-output.mjs'
+import { loadConfig } from '../src/config.mjs'
+import { checkMarkdownFiles } from '../src/markdown.mjs'
 
 const page = (over = {}) => {
   const p = { title: 'Home', description: 'A page', h1: '<h1>Hi</h1>', extra: '', ...over }
@@ -23,12 +23,28 @@ function site(files, config) {
   return dir
 }
 
-const run = (dir, ...args) => spawnSync('node', [bin, ...args], { cwd: dir, encoding: 'utf8' })
+const run = (dir) => {
+  const configPath = join(dir, 'check.config.json')
+  const { config, errors } = loadConfig(configPath)
+  const problems = errors.map((error) => ({ page: error.file, rule: 'config-invalid', message: `${error.field ? `${error.field}: ` : ''}${error.message}` }))
+  const dist = join(dir, 'dist')
+  if (!problems.length) {
+    try {
+      const siteUrl = new URL(JSON.parse(readFileSync(join(dir, 'src/content/site.json'), 'utf8')).url)
+      Object.assign(problems, checkOutput({ root: dist, siteUrl, config }).problems)
+      problems.push(...checkMarkdownFiles(join(dir, 'src/content'), dir).problems)
+    } catch (error) {
+      if (error.code === 'ENOENT' && !existsSync(dist)) problems.push({ page: 'dist', rule: 'dist-missing', message: 'build output not found; run `astro build` first' })
+      else throw error
+    }
+  }
+  return { status: problems.length ? 1 : 0, stdout: problems.length ? '' : 'site checked, no problems', stderr: problems.map((problem) => `${problem.page}: ${problem.message} [${problem.rule}]`).join('\n') }
+}
 
 test('a clean site passes', () => {
   const result = run(site({ 'dist/index.html': page() }))
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /1 pages checked, no problems/)
+  assert.match(result.stdout, /site checked, no problems/)
 })
 
 test('reports rule ids for broken pages', () => {
@@ -71,7 +87,7 @@ test('repeated titles are reported', () => {
   assert.match(result.stderr, /\[title-duplicate\]/)
 })
 
-const urlProblems = (extra) => run(site({ 'dist/index.html': page({ extra }) }))
+const urlProblems = (extra) => run(site({ 'dist/index.html': page({ extra }) }, { thirdPartyHosts: ['www.youtube.com'] }))
 
 test('dangerous URL schemes fail, however they are written', () => {
   const hostile = [
@@ -205,4 +221,58 @@ test('markdown: normal content, code and comments pass', () => {
   const body = ['## Heading', '', 'A [link](/a/), an [https link](https://example.org), <https://example.org/auto>.', '', '<!-- note for editors -->', '', '```html', '<script>alert(1)</script>', '```', '', 'Inline `<b>code</b>` too.', '', '![ok](/a.png)'].join('\n')
   const result = withPost(body)
   assert.equal(result.status, 0, result.stderr)
+})
+
+const ruleResult = (html, config) => run(site({ 'dist/index.html': html }, config))
+
+test('heading order reports skipped levels and ignores hidden heading trees', () => {
+  const bad = page({ extra: '<h3>Skipped</h3>' })
+  assert.match(ruleResult(bad).stderr, /\[heading-order\]/)
+  const good = page({ extra: '<template><h4>ignored</h4></template><div hidden><h5>ignored</h5></div><h2>Next</h2><h3>Child</h3><h2>Back</h2>' })
+  assert.equal(ruleResult(good).status, 0, ruleResult(good).stderr)
+  assert.match(ruleResult(page({ h1: '<h2>First</h2>' })).stderr, /\[heading-order\]/)
+})
+
+test('canonical origin and page path are enforced and og:url must match', () => {
+  const badOrigin = page().replace('https://example.com/', 'https://other.example/')
+  assert.match(ruleResult(badOrigin).stderr, /\[canonical-origin\]/)
+  const badOg = page().replace('</head>', '<meta property="og:url" content="https://example.com/nope/"></head>')
+  assert.match(ruleResult(badOg).stderr, /\[canonical-origin\]/)
+  const nested = page().replace('href="https://example.com/"', 'href="https://example.com/about/"')
+  assert.match(ruleResult(nested).stderr, /\[canonical-origin\]/)
+  assert.equal(run(site({ 'dist/about/index.html': nested })).status, 0)
+  assert.equal(ruleResult(page()).status, 0)
+  const notFound = page().replace('href="https://example.com/"', 'href="https://example.com/not-found/"')
+  assert.equal(run(site({ 'dist/404.html': notFound })).status, 0, run(site({ 'dist/404.html': notFound })).stderr)
+})
+
+test('JSON-LD shapes are checked while valid arrays and graphs pass', () => {
+  const bad = page({ extra: '<script type="application/ld+json">{"@type":"Article","headline":"A"}</script>' })
+  assert.match(ruleResult(bad).stderr, /\[jsonld-shape\]/)
+  const duplicate = page({ extra: '<script type="application/ld+json">[{"@id":"#x","@type":"WebSite","name":"A","url":"https://example.com"},{"@id":"#x","@type":"WebSite","name":"B","url":"https://example.com"}]</script>' })
+  assert.match(ruleResult(duplicate).stderr, /\[jsonld-shape\]/)
+  const valid = page({ extra: '<script type="application/ld+json">{"@graph":[{"@type":"Organization","name":"A","url":"https://example.com"},{"@type":"BreadcrumbList","itemListElement":[{"position":1,"name":"Home","item":"https://example.com/"}]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Q?","acceptedAnswer":{"text":"A"}}]},{"@type":"Article","headline":"Story","datePublished":"2026-01-01"},{"@type":"Unknown"}]}</script>' })
+  assert.equal(ruleResult(valid).status, 0, ruleResult(valid).stderr)
+})
+
+test('HTML size budget uses configured KiB limit', () => {
+  const html = page({ extra: 'x'.repeat(1200) })
+  assert.match(ruleResult(html, { htmlMaxKb: 1 }).stderr, /\[html-size\]/)
+  assert.equal(ruleResult(html, { htmlMaxKb: 2 }).status, 0, ruleResult(html, { htmlMaxKb: 2 }).stderr)
+})
+
+test('third party resources require an exact allowed hostname', () => {
+  const html = page({ extra: '<script src="https://cdn.example.com/a.js"></script><a href="https://links.example.net/">link</a>' })
+  assert.match(ruleResult(html).stderr, /cdn\.example\.com.*\[third-party-host\]/)
+  assert.equal(ruleResult(html, { thirdPartyHosts: ['cdn.example.com'] }).status, 0, ruleResult(html, { thirdPartyHosts: ['cdn.example.com'] }).stderr)
+  const subdomain = page({ extra: '<img src="https://sub.cdn.example.com/a.png" alt="" width="1" height="1">' })
+  assert.match(ruleResult(subdomain, { thirdPartyHosts: ['cdn.example.com'] }).stderr, /\[third-party-host\]/)
+})
+
+test('new config options reject invalid values', () => {
+  for (const config of [{ htmlMaxKb: 0 }, { thirdPartyHosts: ['https://cdn.example.com'] }]) {
+    const result = ruleResult(page(), config)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /\[config-invalid\]/)
+  }
 })

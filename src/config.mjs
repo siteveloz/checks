@@ -7,18 +7,24 @@ export const defaults = {
   noindex: ['404.html', 'thank-you/index.html'],
   titleMax: 70,
   descriptionMax: 170,
+  htmlMaxKb: 200,
+  thirdPartyHosts: ['www.googletagmanager.com', 'challenges.cloudflare.com', 'media.siteveloz.com'],
 }
 
 const types = {
   noindex: (v) => Array.isArray(v) && v.every((item) => typeof item === 'string' && item.length > 0 && !item.startsWith('/')),
   titleMax: (v) => Number.isInteger(v) && v > 0,
   descriptionMax: (v) => Number.isInteger(v) && v > 0,
+  htmlMaxKb: (v) => Number.isInteger(v) && v > 0,
+  thirdPartyHosts: (v) => Array.isArray(v) && v.every((item) => typeof item === 'string' && /^[a-z0-9.-]+$/i.test(item) && !item.startsWith('.') && !item.endsWith('.')),
 }
 
 const expected = {
   noindex: 'an array of page paths relative to dist/, without a leading slash (example: ["404.html"])',
   titleMax: 'a positive integer',
   descriptionMax: 'a positive integer',
+  htmlMaxKb: 'a positive integer',
+  thirdPartyHosts: 'an array of hostnames without schemes or paths (example: ["cdn.example.com"])',
 }
 
 export function loadConfig(path) {

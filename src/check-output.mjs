@@ -3,6 +3,7 @@
 // Every problem is { page, rule, message } so a person or an agent can fix it without reading this file.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { parse } from 'parse5'
 import { checkUrls } from './urls.mjs'
 
 function* walk(dir) {
@@ -40,6 +41,83 @@ export function checkOutput({ root, siteUrl, config }) {
     const html = readFileSync(file, 'utf8')
     pages++
     const fail = (rule, message) => problems.push({ page, rule, message })
+
+    if (Buffer.byteLength(html, 'utf8') > config.htmlMaxKb * 1024) fail('html-size', `HTML is ${Math.ceil(Buffer.byteLength(html, 'utf8') / 1024)} KB; reduce it to ${config.htmlMaxKb} KB or less`)
+    const document = parse(html)
+    const attr = (node, name) => node.attrs?.find((item) => item.name === name)?.value
+    const children = (node) => [...(node.childNodes ?? []), ...(node.content?.childNodes ?? [])]
+    const walkNodes = function* (node) { yield node; for (const child of children(node)) yield* walkNodes(child) }
+    const nodes = [...walkNodes(document)]
+
+    const headings = []
+    const headingWalk = (node, ignored = false) => {
+      const hidden = ignored || ['script', 'template'].includes(node.tagName) || attr(node, 'hidden') !== undefined || attr(node, 'aria-hidden')?.toLowerCase() === 'true'
+      if (!hidden && /^h[1-6]$/.test(node.tagName ?? '')) headings.push(Number(node.tagName[1]))
+      for (const child of children(node)) headingWalk(child, hidden)
+    }
+    headingWalk(document)
+    if (headings.length && headings[0] !== 1) fail('heading-order', `first heading is h${headings[0]}; start with h1`)
+    for (let i = 1; i < headings.length; i++) if (headings[i] > headings[i - 1] + 1) fail('heading-order', `heading jumps from h${headings[i - 1]} to h${headings[i]}; add the missing level`)
+
+    const canonical = nodes.find((node) => node.tagName === 'link' && attr(node, 'rel')?.toLowerCase().split(/\s+/).includes('canonical'))
+    const canonicalValue = canonical && attr(canonical, 'href')
+    let canonicalUrl
+    try { if (canonicalValue) canonicalUrl = new URL(canonicalValue) } catch {}
+    const pagePath = page === '404.html' ? null : page === 'index.html' ? '/' : page.endsWith('/index.html') ? `/${page.slice(0, -'index.html'.length)}` : `/${page}`
+    if (!canonicalUrl || canonicalUrl.origin !== siteUrl.origin || (pagePath !== null && canonicalUrl.pathname !== (pagePath || '/'))) {
+      fail('canonical-origin', `canonical must use ${siteUrl.origin}${pagePath === null ? '' : ` and match this page path (${pagePath || '/'})`}`)
+    }
+    const ogUrl = nodes.find((node) => node.tagName === 'meta' && attr(node, 'property')?.toLowerCase() === 'og:url')
+    if (ogUrl && attr(ogUrl, 'content') !== canonicalValue) fail('canonical-origin', 'og:url must exactly match the canonical URL')
+
+    const jsonNodes = []
+    const addJsonNode = (value) => {
+      if (Array.isArray(value)) { for (const item of value) addJsonNode(item); return }
+      if (!value || typeof value !== 'object') return
+      if (value['@graph']) addJsonNode(value['@graph'])
+      if (value['@type']) jsonNodes.push(value)
+      for (const [key, item] of Object.entries(value)) if (key !== '@graph' && key !== '@type' && item && typeof item === 'object') addJsonNode(item)
+    }
+    for (const node of nodes.filter((item) => item.tagName === 'script' && attr(item, 'type')?.toLowerCase() === 'application/ld+json')) {
+      const json = node.childNodes?.map((child) => child.value ?? '').join('') ?? ''
+      try { addJsonNode(JSON.parse(json)) } catch { fail('jsonld-invalid', 'JSON-LD does not parse') }
+    }
+    const ids = new Set()
+    for (const item of jsonNodes) {
+      const id = item['@id']
+      if (id) { if (ids.has(id)) fail('jsonld-shape', `JSON-LD @id "${id}" appears more than once on this page`); ids.add(id) }
+      const types = Array.isArray(item['@type']) ? item['@type'] : [item['@type']]
+      for (const type of types) {
+        const missing = (keys) => keys.filter((key) => item[key] === undefined || item[key] === null || item[key] === '')
+        if ((type === 'Organization' || type === 'LocalBusiness' || (typeof type === 'string' && /Business$/.test(type))) && missing(['name', 'url']).length) fail('jsonld-shape', `${type} requires name and url`)
+        if (type === 'WebSite' && missing(['name', 'url']).length) fail('jsonld-shape', 'WebSite requires name and url')
+        if (type === 'BreadcrumbList' && (!Array.isArray(item.itemListElement) || !item.itemListElement.length || item.itemListElement.some((entry) => !entry || entry.position === undefined || !entry.name || !entry.item))) fail('jsonld-shape', 'BreadcrumbList requires non-empty itemListElement entries with position, name, and item')
+        if (type === 'FAQPage' && (!Array.isArray(item.mainEntity) || !item.mainEntity.length || item.mainEntity.some((entry) => !entry || !(Array.isArray(entry['@type']) ? entry['@type'].includes('Question') : entry['@type'] === 'Question') || !entry.name || !entry.acceptedAnswer?.text))) fail('jsonld-shape', 'FAQPage requires non-empty mainEntity Questions with name and acceptedAnswer.text')
+        if (type === 'Article' && missing(['headline', 'datePublished']).length) fail('jsonld-shape', 'Article requires headline and datePublished')
+      }
+    }
+
+    const allowedHosts = new Set(config.thirdPartyHosts.map((host) => host.toLowerCase()))
+    const resourceAttrs = (node) => {
+      const tag = node.tagName
+      const rel = attr(node, 'rel')?.toLowerCase().split(/\s+/) ?? []
+      if (tag === 'script' && attr(node, 'src')) return [['src', attr(node, 'src')]]
+      if (tag === 'link' && rel.some((value) => ['stylesheet', 'preload', 'modulepreload'].includes(value)) && attr(node, 'href')) return [['href', attr(node, 'href')]]
+      if (['img', 'source'].includes(tag)) return [['src', attr(node, 'src')], ['srcset', attr(node, 'srcset')]]
+      if (tag === 'iframe' && attr(node, 'src')) return [['src', attr(node, 'src')]]
+      if (['video', 'audio'].includes(tag) && attr(node, 'src')) return [['src', attr(node, 'src')]]
+      return []
+    }
+    for (const node of nodes) for (const [attribute, value] of resourceAttrs(node).filter(([, value]) => value !== undefined)) {
+      const candidates = attribute === 'srcset' ? value.split(',').map((part) => part.trim().split(/\s+/)[0]) : [value]
+      for (const candidate of candidates.filter(Boolean)) {
+        try {
+          const url = new URL(candidate, siteUrl)
+          if (url.protocol === 'data:' || url.protocol === 'blob:') continue
+          if (url.origin !== siteUrl.origin && !allowedHosts.has(url.hostname.toLowerCase())) fail('third-party-host', `${node.tagName} ${attribute} loads ${url.hostname}; add it to thirdPartyHosts if approved`)
+        } catch {}
+      }
+    }
 
     const title = html.match(/<title>([^<]*)<\/title>/)?.[1]?.trim()
     if (!title) fail('title-missing', 'missing <title>')
